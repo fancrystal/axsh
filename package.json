@@ -1,0 +1,12 @@
+{
+  "name": "axsh",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.15.0",
+  "engines": { "node": ">=22.13.0" },
+  "scripts": {
+    "test": "node --test packages/backend/test/*.test.js",
+    "build": "corepack pnpm -r --if-present build",
+    "dev": "corepack pnpm -r --parallel dev"
+  }
+}

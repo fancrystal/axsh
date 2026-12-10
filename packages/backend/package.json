@@ -1,0 +1,16 @@
+{
+  "name": "@axsh/backend",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node --watch --env-file-if-exists=../../.env src/index.js",
+    "start": "node --env-file-if-exists=../../.env src/index.js"
+  },
+  "dependencies": {
+    "bcryptjs": "3.0.3",
+    "express": "4.21.2",
+    "express-rate-limit": "8.2.1",
+    "jsonwebtoken": "9.0.2",
+    "mysql2": "3.14.4"
+  }
+}
