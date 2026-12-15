@@ -1,0 +1,10 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "cn.com.maishikeji.axsh",
+      "sha256_cert_fingerprints": ["FB:B8:75:F3:10:9B:D4:75:DE:38:CD:96:24:05:48:04:F6:55:DA:C8:F9:45:70:97:4C:3D:19:BB:32:B1:7C:32"]
+    }
+  }
+]

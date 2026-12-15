@@ -4,3 +4,9 @@ dist/
 data/
 .env
 *.log
+packages/android/.gradle/
+packages/android/.kotlin/
+packages/android/**/build/
+packages/android/local.properties
+packages/android/signing.properties
+packages/android/keystore/

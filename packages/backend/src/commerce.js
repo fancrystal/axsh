@@ -1,20 +1,31 @@
-export const roles = { guest: '游客', member: '会员', flagship: '旗舰店', community: '社区店' }
+// Keep persisted tier codes stable after renaming the stores.
+export const roles = { guest: '游客', member: '会员', flagship: '社区店', community: '旗舰店' }
 
 const products = {
-  retail: { kind: 'retail', title: '100 产品券零售包', cost: 10000, role: 'member', pickup: true },
-  flagship: { kind: 'flagship', title: '旗舰店', cost: 300000, role: 'flagship', pickup: false },
-  community: { kind: 'community', title: '社区店', cost: 2000000, role: 'community', pickup: false }
+  retail: { kind: 'retail', title: '128 产品券零售包', cost: 12800, role: 'member', pickup: true },
+  flagship: { kind: 'flagship', title: roles.flagship, cost: 384000, role: 'flagship', pickup: false },
+  community: { kind: 'community', title: roles.community, cost: 1996800, role: 'community', pickup: false }
 }
-const upgrade = { kind: 'upgrade', title: '旗舰店升级社区店', cost: 1700000, role: 'community', pickup: false }
+const upgrade = { ...products.community, kind: 'upgrade', title: '社区店升级旗舰店', cost: products.community.cost - products.flagship.cost }
 const rates = {
   retail: { member: 2200, flagship: 3500, community: 4000 },
-  flagship: { member: 15000, flagship: 105000, community: 120000 },
-  community: { member: 100000, flagship: 700000, community: 800000 },
-  upgrade: { member: 85000, flagship: 595000, community: 680000 }
+  flagship: { member: 15000, flagship: 87600, community: 115200 },
+  community: { member: 100000, flagship: 356000, community: 555300 }
 }
+rates.upgrade = Object.fromEntries(Object.entries(rates.community).map(([role, value]) => [role, value - rates.flagship[role]]))
 
 export function fail(message, status = 400) {
   return Object.assign(new Error(message), { status })
+}
+
+export function validPassword(password) {
+  return typeof password === 'string' && password.length >= 6 && Buffer.byteLength(password) <= 72
+}
+
+export function orderTitle(kind, fallback) {
+  if (kind === 'upgrade') return upgrade.title
+  if (kind === 'flagship' || kind === 'community') return products[kind].title
+  return fallback
 }
 
 export function catalog() {
@@ -28,11 +39,13 @@ export function quote(kind, role) {
   return kind === 'community' && role === 'flagship' ? upgrade : products[kind]
 }
 
-export function commission(kind, ancestors) {
+export function commission(kind, ancestors, method) {
+  const mailingDeduction = kind === 'retail' && method === 'mail' ? 1000 : 0
   let paid = 0
   const recipients = []
   for (const { id, role } of ancestors) {
-    const value = rates[kind][role] ?? 0
+    const isStore = role === 'flagship' || role === 'community'
+    const value = (rates[kind][role] ?? 0) - (isStore ? mailingDeduction : 0)
     if (value <= paid) continue
     recipients.push({ id, amount: value - paid })
     paid = value

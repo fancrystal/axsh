@@ -28,6 +28,22 @@ const tables = ({ id, text }) => [
     source VARCHAR(12) NOT NULL, status VARCHAR(12) NOT NULL, reason VARCHAR(255), created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     processed_at TIMESTAMP NULL, FOREIGN KEY (user_id) REFERENCES users(id)
   )`,
+  `CREATE TABLE IF NOT EXISTS user_profile_edits (
+    id ${id}, user_id BIGINT NOT NULL, changed_fields VARCHAR(32) NOT NULL,
+    reset_session INTEGER NOT NULL, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users(id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS draw_settings (id INTEGER PRIMARY KEY, config ${text} NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS draw_batches (
+    id ${id}, user_id BIGINT NOT NULL, order_id BIGINT NOT NULL UNIQUE, config ${text} NOT NULL,
+    results ${text} NOT NULL, used_count INTEGER NOT NULL DEFAULT 0, awarded BIGINT NOT NULL DEFAULT 0,
+    FOREIGN KEY (user_id) REFERENCES users(id), FOREIGN KEY (order_id) REFERENCES orders(id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS draw_records (
+    id ${id}, user_id BIGINT NOT NULL, batch_id BIGINT NOT NULL, draw_day VARCHAR(10) NOT NULL,
+    amount BIGINT NOT NULL, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, UNIQUE (user_id, draw_day),
+    FOREIGN KEY (user_id) REFERENCES users(id), FOREIGN KEY (batch_id) REFERENCES draw_batches(id)
+  )`,
   `CREATE TABLE IF NOT EXISTS requests (
     actor VARCHAR(32) NOT NULL, request_id VARCHAR(64) NOT NULL, fingerprint VARCHAR(64) NOT NULL,
     response ${text} NOT NULL, PRIMARY KEY (actor, request_id)
@@ -84,7 +100,9 @@ export async function openDatabase({ file = ':memory:', mysqlOptions } = {}) {
   database.exec(`CREATE INDEX IF NOT EXISTS team_parent ON users(parent_id);
     CREATE INDEX IF NOT EXISTS orders_buyer ON orders(user_id);
     CREATE INDEX IF NOT EXISTS ledger_account ON ledger(user_id, account);
-    CREATE INDEX IF NOT EXISTS withdrawals_buyer ON withdrawals(user_id);`)
+    CREATE INDEX IF NOT EXISTS withdrawals_buyer ON withdrawals(user_id);
+    CREATE INDEX IF NOT EXISTS profile_edits_user ON user_profile_edits(user_id, reset_session, id);
+    CREATE INDEX IF NOT EXISTS draw_batches_user ON draw_batches(user_id, id);`)
   database.exec('INSERT OR IGNORE INTO write_lock (id) VALUES (1)')
   const connection = scoped(async (sql, args) => {
     const statement = database.prepare(sql)

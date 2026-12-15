@@ -1,0 +1,20 @@
+[Unit]
+Description=Anxuan Life commerce API
+After=network.target mysqld.service
+
+[Service]
+Type=simple
+User=axsh
+Group=axsh
+WorkingDirectory=/srv/axsh/current/packages/backend
+EnvironmentFile=/srv/axsh/shared/backend.env
+ExecStart=/usr/bin/node /srv/axsh/current/packages/backend/src/index.js
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target

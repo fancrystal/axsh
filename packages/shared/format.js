@@ -1,5 +1,4 @@
-export const roleText = { guest: '游客', member: '会员', flagship: '旗舰店', community: '社区店' }
-export const orderText = { pickup_pending: '待自提', collected: '已提货', mail_pending: '待发货', shipped: '已发货' }
+export const roleText = { guest: '游客', member: '会员', flagship: '社区店', community: '旗舰店' }
 export const withdrawalText = { pending: '待确认', paid: '已确认', rejected: '已驳回' }
 export const accountText = { product: '产品券', exchange: '兑换券', balance: '余额' }
 export const number = cents => new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 }).format(Number(cents || 0) / 100)

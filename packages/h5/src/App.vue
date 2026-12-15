@@ -1,12 +1,24 @@
 <script setup>
-import { computed, nextTick, onMounted, ref } from 'vue'
-import { api, accountText, date, number, orderText, requestId, roleText, withdrawalText } from '../../shared/format.js'
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import DrawCard from './DrawCard.vue'
+import { api, accountText, date, number, requestId, roleText, withdrawalText } from '../../shared/format.js'
 
 const navigation = [{ id: 'home', label: '首页', icon: '⌂' }, { id: 'team', label: '团队', icon: '♧' },
   { id: 'orders', label: '订单', icon: '▤' }, { id: 'me', label: '我的', icon: '◉' }]
-const descriptions = { retail: '清洁、纸品与居家日用', flagship: '首次配货 · 门店经营', community: '社区服务 · 门店经营' }
+const descriptions = { retail: '清洁、纸品与居家日用', flagship: '社区服务 · 门店经营', community: '首次配货 · 门店经营' }
+const retailGallery = [
+  { src: '/retail/01-bundle.jpg', alt: '钰诗蔻洗护护肤清洁组合套装' },
+  { src: '/retail/02-hand-cream.jpg', alt: '山羊奶护手霜' },
+  { src: '/retail/03-body-lotion.jpg', alt: '钰诗蔻烟酰胺身体乳' },
+  { src: '/retail/04-shampoo-set.jpg', alt: '钰诗蔻洗护沐套装' },
+  { src: '/retail/05-oil-cleaner.jpg', alt: '油污净清洁喷雾' }
+]
+const nativeApp = typeof window.AxshNative?.postMessage === 'function'
+const referrals = new URLSearchParams(window.location.search).getAll('ref')
+const referralPhone = referrals.length === 1 && /^1\d{10}$/.test(referrals[0]) ? referrals[0] : ''
 const token = ref(localStorage.getItem('axsh-user') || '')
-const tab = ref('home')
+const invited = !token.value && Boolean(referralPhone)
+const tab = ref(invited ? 'me' : 'home')
 const products = ref([])
 const me = ref(null)
 const team = ref(null)
@@ -17,15 +29,19 @@ const entries = ref([])
 const moreRedemptions = ref(false)
 const dialog = ref(null)
 const pendingItem = ref(null)
-const authMode = ref('login')
-const auth = ref({ phone: '', name: '', parentPhone: '', password: '' })
+const authMode = ref(invited ? 'register' : 'login')
+const auth = ref({ phone: '', name: '', parentPhone: invited ? referralPhone : '', password: '' })
 const busy = ref(false)
 const message = ref('')
 const error = ref(false)
 const notice = ref(null)
 
-const displayedProducts = computed(() => products.value.map(product => product.kind === 'community' && me.value?.role === 'flagship'
-  ? { ...product, title: '旗舰店升级社区店', cost: 1700000 } : product))
+const displayedProducts = computed(() => {
+  if (me.value?.role !== 'flagship') return products.value
+  const currentStore = products.value.find(product => product.kind === 'flagship')
+  return products.value.map(product => product.kind === 'community'
+    ? { ...product, title: '社区店升级旗舰店', cost: product.cost - currentStore.cost } : product)
+})
 const canOrder = item => item.kind === 'retail' || (me.value?.role !== 'community' &&
   !(item.kind === 'flagship' && me.value?.role === 'flagship'))
 const send = (path, body) => api(path, token.value, body)
@@ -71,10 +87,22 @@ async function select(page) {
   window.scrollTo(0, 0)
   if (!token.value) return
   await run(async () => {
+    if (page === 'home' || page === 'team' || page === 'me') await snapshot()
     if (page === 'team') team.value = await send('/team')
     if (page === 'orders') await loadOrders()
-    if (page === 'me') await snapshot()
   })
+}
+
+function setAuthMode(mode) {
+  if (authMode.value === mode || busy.value) return
+  authMode.value = mode
+  auth.value.password = ''
+  message.value = ''
+}
+
+function openAccount() {
+  if (!token.value) setAuthMode('login')
+  return select('me')
 }
 
 async function loadOrders(append = false) {
@@ -94,25 +122,43 @@ async function signIn() {
       const item = displayedProducts.value.find(entry => entry.kind === pendingItem.value)
       pendingItem.value = null
       tab.value = 'home'
-      if (canOrder(item)) checkout(item)
+      if (canOrder(item)) await checkout(item)
     } else if (tab.value === 'team') team.value = await send('/team')
     else if (tab.value === 'orders') await loadOrders()
   })
 }
 
-function checkout(item) {
+async function checkout(item) {
   if (!token.value) {
     pendingItem.value = item.kind
     tab.value = 'me'
     return
   }
-  dialog.value = { type: 'buy', item, form: { sku: item.kind, method: item.pickup ? 'pickup' : 'mail',
-    recipient: '', phone: '', address: '', requestId: requestId() } }
+  const saved = item.kind === 'retail' ? await send('/orders/retail-mail-address') : null
+  dialog.value = { type: 'buy', item, savedAddress: Boolean(saved),
+    form: { sku: item.kind, expectedCost: item.cost, method: item.pickup ? 'pickup' : 'mail', recipient: saved?.recipient ?? '',
+      phone: saved?.phone ?? '', address: saved?.address ?? '', requestId: requestId() } }
+}
+
+function openDetail(item) {
+  if (item.kind !== 'retail' || busy.value) return
+  dialog.value = { type: 'detail', item }
+}
+
+async function selectProduct(item) {
+  if (!token.value) return checkout(item)
+  await run(async () => {
+    await snapshot()
+    const current = displayedProducts.value.find(product => product.kind === item.kind)
+    if (!canOrder(current)) return tell('当前身份已开通该门店', true)
+    await checkout(current)
+  })
 }
 
 async function placeOrder() {
   await run(async () => {
-    await send('/orders', dialog.value.form)
+    const { sku, expectedCost, method, requestId } = dialog.value.form
+    await send('/orders', method === 'pickup' ? { sku, expectedCost, method, requestId } : dialog.value.form)
     dialog.value = null
     tab.value = 'orders'
     await tell('订单已提交')
@@ -129,6 +175,28 @@ async function copyPhone() {
     await navigator.clipboard.writeText(me.value.phone)
     await tell('已复制推荐手机号')
   } catch { await tell(`推荐手机号：${me.value.phone}`) }
+}
+
+function nativeBack(event) {
+  if (dialog.value) {
+    event.preventDefault()
+    if (!busy.value) dialog.value = null
+  } else if (tab.value !== 'home') {
+    event.preventDefault()
+    select('home')
+  }
+}
+
+function postNative(type, phone) {
+  window.AxshNative?.postMessage(JSON.stringify({ type, phone }))
+}
+
+function acceptNativeReferral(event) {
+  if (token.value || typeof event.detail !== 'string' || !/^1\d{10}$/.test(event.detail)) return
+  event.preventDefault()
+  authMode.value = 'register'
+  auth.value.parentPhone = event.detail
+  tab.value = 'me'
 }
 
 async function viewLedger(account) {
@@ -166,31 +234,44 @@ async function submitAccount() {
   })
 }
 
-onMounted(() => run(async () => {
-  products.value = await api('/products')
-  if (token.value) await snapshot()
-}))
+onMounted(() => {
+  if (nativeApp) {
+    window.addEventListener('axsh-native-back', nativeBack)
+    window.addEventListener('axsh-native-referral', acceptNativeReferral)
+  }
+  run(async () => {
+    products.value = await api('/products')
+    if (token.value) await snapshot()
+  })
+})
+onUnmounted(() => {
+  window.removeEventListener('axsh-native-back', nativeBack)
+  window.removeEventListener('axsh-native-referral', acceptNativeReferral)
+})
 </script>
 
 <template>
   <div class="phone-shell">
-    <header class="top"><span class="brand-mark">安</span><span class="brand">安选生活<small>日用商城</small></span>
-      <button class="top-account" @click="select('me')">{{ me ? roleText[me.role] : '登录' }}</button>
+    <header class="top"><span class="brand-mark">臻</span><span class="brand">臻选生活<small>日用商城</small></span>
+      <div class="top-actions">
+        <a v-if="!nativeApp && tab === 'home'" class="app-download" href="/download">下载 App</a>
+        <button class="top-account" :disabled="busy" @click="openAccount">{{ me ? roleText[me.role] : '登录' }}</button>
+      </div>
     </header>
     <main class="content">
       <template v-if="tab === 'home'">
         <section class="hero">
           <img src="/essentials.webp" alt="清洁与家居日用品">
-          <div><span class="hero-kicker">安选生活日用品</span><h1>好物日常</h1><p>用产品券选购生活好物</p></div>
+          <div><span class="hero-kicker">臻选生活日用品</span><h1>好物日常</h1><p>用产品券选购生活好物</p></div>
         </section>
         <div class="section-heading"><h2>商城商品</h2><span>{{ displayedProducts.length }} 款</span></div>
         <div class="product-list">
-          <article class="product" v-for="item in displayedProducts" :key="item.kind">
-            <div class="product-picture" :class="item.kind"><img v-if="item.kind === 'retail'" src="/essentials.webp" alt=""><span v-else>{{ item.kind === 'flagship' ? '旗' : '社' }}</span></div>
+          <article class="product" :class="{ 'product-clickable': item.kind === 'retail' }" v-for="item in displayedProducts" :key="item.kind" @click="openDetail(item)">
+            <div class="product-picture" :class="item.kind"><img v-if="item.kind === 'retail'" src="/essentials.webp" alt=""><span v-else>{{ roleText[item.kind][0] }}</span></div>
             <div class="product-info"><h3>{{ item.title }}</h3><p>{{ descriptions[item.kind] }}</p>
-              <p class="price"><strong>{{ number(item.cost) }}</strong> 产品券</p>
+              <p class="price"><strong>{{ number(item.cost) }}</strong> 产品券<span v-if="item.kind === 'retail'" class="detail-hint">查看详情 ›</span></p>
             </div>
-            <button class="buy" :disabled="!canOrder(item)" @click="checkout(item)">{{ canOrder(item) ? '选购' : '已开通' }}</button>
+            <button class="buy" :disabled="busy || !canOrder(item)" @click.stop="selectProduct(item)">{{ canOrder(item) ? '选购' : '已开通' }}</button>
           </article>
           <p v-if="!displayedProducts.length" class="empty">{{ busy ? '正在加载商品…' : '暂时无法读取商品' }}</p>
         </div>
@@ -204,7 +285,10 @@ onMounted(() => run(async () => {
           <div><small>团队人数</small><strong>{{ team.teamCount }}</strong></div>
           <div><small>直属人数</small><strong>{{ team.directCount }}</strong></div>
         </div>
-        <section class="panel" v-if="me.role !== 'guest'"><h2>推荐手机号</h2><div class="row"><strong>{{ me.phone }}</strong><button class="secondary" @click="copyPhone">复制手机号</button></div></section>
+        <section class="panel" v-if="me.role !== 'guest'">
+          <h2>推荐手机号</h2><div class="row"><strong>{{ me.phone }}</strong><button class="secondary" @click="copyPhone">复制手机号</button></div>
+          <button v-if="nativeApp" class="secondary native-referral" @click="postNative('referral', me.phone)">推广二维码</button>
+        </section>
         <section class="panel" v-else><h2>推荐手机号</h2><p>购买商品并开通身份后即可推广。</p></section>
         <section class="panel"><div class="row"><h2>{{ team.parent.id === me.id ? '直属成员' : team.parent.name + ' 的直属成员' }}</h2>
           <button v-if="team.parent.id !== me.id" class="secondary" @click="loadTeam(team.parent.parentId)">返回上一级</button></div>
@@ -217,13 +301,12 @@ onMounted(() => run(async () => {
       <template v-if="tab === 'orders' && me">
         <h1 class="page-title">我的订单</h1>
         <article class="panel order" v-for="order in orders" :key="order.id">
-          <div class="row"><small>订单 #{{ order.id }} · {{ date(order.created_at) }}</small><b>{{ orderText[order.status] }}</b></div>
+          <div class="row"><small>订单 #{{ order.id }} · {{ date(order.created_at) }}</small><b>已成单</b></div>
           <h2>{{ order.title }}</h2>
           <div class="row"><span>{{ order.method === 'pickup' ? '自提 · ' + order.store_name : '邮寄' }}</span><strong>{{ number(order.cost) }} 产品券</strong></div>
           <p v-if="order.store_phone">自提联系电话 {{ order.store_phone }}</p>
           <p v-if="order.address">{{ order.recipient }} · {{ order.phone }} · {{ order.address }}</p>
           <p v-if="order.logistics">{{ order.logistics }}</p>
-          <p v-if="order.activation === 'pending'">门店待开通</p>
         </article>
         <p v-if="!orders.length" class="empty">{{ busy ? '正在加载订单…' : '暂无订单' }}</p>
         <button v-if="moreOrders" class="secondary" :disabled="busy" @click="run(() => loadOrders(true))">加载更多订单</button>
@@ -244,17 +327,19 @@ onMounted(() => run(async () => {
           <button @click="select('orders')">商城订单 <span aria-hidden="true">›</span></button>
           <button @click="logout">退出登录 <span aria-hidden="true">›</span></button>
         </section>
+        <DrawCard :token="token" @awarded="run(snapshot)" @unauthorized="logout" />
       </template>
 
       <section v-if="tab !== 'home' && !me" class="panel signin">
-        <h1>{{ authMode === 'login' ? '登录安选生活' : '注册新账号' }}</h1>
+        <h1>{{ authMode === 'login' ? '登录臻选生活' : '注册新账号' }}</h1>
         <form @submit.prevent="signIn">
           <label>手机号<input v-model.trim="auth.phone" maxlength="11" inputmode="tel" autocomplete="username" required></label>
           <label v-if="authMode === 'register'">昵称<input v-model.trim="auth.name" maxlength="40" required></label>
           <label v-if="authMode === 'register'">上级手机号<input v-model.trim="auth.parentPhone" maxlength="11" inputmode="tel" required></label>
-          <label>密码<input v-model="auth.password" type="password" :autocomplete="authMode === 'login' ? 'current-password' : 'new-password'" required></label>
+          <button v-if="nativeApp && authMode === 'register'" type="button" class="secondary" @click="postNative('scan')">扫码填写上级</button>
+          <label>密码<input v-model="auth.password" type="password" :minlength="authMode === 'register' ? 6 : undefined" :autocomplete="authMode === 'login' ? 'current-password' : 'new-password'" required></label>
           <button class="primary" :disabled="busy">{{ authMode === 'login' ? '登录' : '注册' }}</button>
-          <button type="button" class="text-button" @click="authMode = authMode === 'login' ? 'register' : 'login'">{{ authMode === 'login' ? '注册账号' : '返回登录' }}</button>
+          <button type="button" class="text-button" :disabled="busy" @click="setAuthMode(authMode === 'login' ? 'register' : 'login')">{{ authMode === 'login' ? '注册账号' : '返回登录' }}</button>
         </form>
       </section>
     </main>
@@ -266,18 +351,29 @@ onMounted(() => run(async () => {
     </nav>
 
     <div v-if="dialog" class="overlay" @click.self="!busy && (dialog = null)">
-      <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+      <section class="sheet" :class="{ 'detail-sheet': dialog.type === 'detail' }" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
         <div class="row sheet-header">
-          <h2 id="sheet-title">{{ dialog.type === 'buy' ? '确认订单' : dialog.type === 'ledger' ? accountText[dialog.account] + '明细' : dialog.type === 'redemptions' ? '提货记录' : dialog.type === 'withdraw' ? '提现' : '产品券转赠' }}</h2>
+          <h2 id="sheet-title">{{ dialog.type === 'detail' ? dialog.item.title : dialog.type === 'buy' ? '确认订单' : dialog.type === 'ledger' ? accountText[dialog.account] + '明细' : dialog.type === 'redemptions' ? '提货记录' : dialog.type === 'withdraw' ? '提现' : '产品券转赠' }}</h2>
           <button class="close" aria-label="关闭" :disabled="busy" @click="dialog = null">×</button>
         </div>
-        <form v-if="dialog.type === 'buy'" @submit.prevent="placeOrder">
+        <div v-if="dialog.type === 'detail'" class="detail-body">
+          <p class="detail-desc">{{ descriptions[dialog.item.kind] }} · 支持到店自提或邮寄</p>
+          <div class="detail-gallery">
+            <img v-for="(img, idx) in retailGallery" :key="img.src" :src="img.src" :alt="img.alt" :loading="idx === 0 ? 'eager' : 'lazy'">
+          </div>
+          <div class="row detail-footer">
+            <p class="price"><strong>{{ number(dialog.item.cost) }}</strong> 产品券</p>
+            <button class="primary" :disabled="busy || !canOrder(dialog.item)" @click="selectProduct(dialog.item)">{{ canOrder(dialog.item) ? '立即选购' : '已开通' }}</button>
+          </div>
+        </div>
+        <form v-else-if="dialog.type === 'buy'" @submit.prevent="placeOrder">
           <div class="row order-total"><strong>{{ dialog.item.title }}</strong><b>{{ number(dialog.item.cost) }} 产品券</b></div>
           <fieldset v-if="dialog.item.pickup"><legend>提货方式</legend>
             <label class="choice"><input type="radio" v-model="dialog.form.method" value="pickup">到店自提</label>
             <label class="choice"><input type="radio" v-model="dialog.form.method" value="mail">邮寄</label>
           </fieldset>
           <template v-if="dialog.form.method === 'mail'">
+            <p v-if="dialog.savedAddress" class="form-help">已填入上次零售包邮寄信息，可直接修改。</p>
             <label>收货人<input v-model.trim="dialog.form.recipient" maxlength="80" required></label>
             <label>联系电话<input v-model.trim="dialog.form.phone" inputmode="tel" maxlength="11" required></label>
             <label>详细地址<textarea v-model.trim="dialog.form.address" maxlength="255" rows="2" required></textarea></label>

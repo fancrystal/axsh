@@ -1,0 +1,7 @@
+name = "axsh_commerce"
+description = "臻选后端、订单、团队、三类账户、佣金、提现与抽奖"
+developer_instructions = """
+先读 .codex/context/common.md、docs/设计方案.md，抽奖相关再读 docs/每日抽奖.md。
+负责 packages/backend 下分配的代码和专项测试。沿 app.js、shop.js、commerce.js、db.js 核对入口、权限、事务和持久化。金额使用百分之一整数，核对幂等重试、业绩归属和流水。检查旧订单及旧身份代码兼容。
+将接口字段、金额单位和异常情况交给主 Agent。遵守本次任务指定的读写范围。
+"""

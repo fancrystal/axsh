@@ -30,4 +30,31 @@ test('HTTP requires role-specific tokens and exposes only the authenticated acco
   assert.equal(profile.phone, '13900000031')
   assert.equal(profile.role, 'guest')
   assert.equal(Object.hasOwn(profile, 'password'), false)
+
+  const editPath = `/admin/users/${profile.id}/profile`
+  assert.equal((await api(editPath, user, { name: '无权限修改' })).status, 401)
+  assert.equal((await api('/admin/users', admin, { phone: '13900000032', name: '其他用户', password: '12345' })).status, 400)
+  assert.equal((await api('/admin/users', admin, { phone: '13900000032', name: '其他用户', password: 'Six123' })).status, 200)
+  assert.equal((await api(editPath, admin, { phone: '13900000032' })).status, 409)
+  assert.equal((await api(editPath, admin, { name: '改名用户', password: '' })).status, 200)
+  assert.equal((await (await api('/me', user)).json()).data.name, '改名用户')
+
+  const credit = await api(`/admin/users/${profile.id}/credit`, admin, { amount: '120', requestId: 'profile-edit-credit' })
+  assert.equal(credit.status, 200)
+  assert.equal((await api(editPath, admin, { phone: '13900000033' })).status, 200)
+  assert.equal((await api('/me', user)).status, 401)
+  assert.equal((await api('/login', null, { phone: '13900000031', password: 'user-password' })).status, 401)
+  const changedPhone = await api('/login', null, { phone: '13900000033', password: 'user-password' })
+  const changedPhoneToken = (await changedPhone.json()).data.token
+  assert.equal((await api(editPath, admin, { password: 'abc12' })).status, 400)
+  assert.equal((await api(editPath, admin, { password: 'Next12' })).status, 200)
+  assert.equal((await api('/me', changedPhoneToken)).status, 401)
+  assert.equal((await api('/login', null, { phone: '13900000033', password: 'user-password' })).status, 401)
+  const loginAfterReset = await api('/login', null, { phone: '13900000033', password: 'Next12' })
+  const updatedToken = (await loginAfterReset.json()).data.token
+  const updated = (await (await api('/me', updatedToken)).json()).data
+  assert.equal(updated.id, profile.id)
+  assert.equal(updated.name, '改名用户')
+  assert.equal(updated.phone, '13900000033')
+  assert.equal(updated.product, 12000)
 })

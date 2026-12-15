@@ -1,10 +1,10 @@
-# 安选生活日用商城
+# 臻选生活日用商城
 
 技术栈参考 CYM。手机商城和运营后台使用 Vue 3 与 Vite，API 使用 Node.js 与 Express，正式环境使用独立的 MySQL 8 数据库。本地未配置 MySQL 时，使用独立 SQLite 文件方便运行和验证。业务规则见 [设计方案](docs/设计方案.md)。
 
 ## 本地启动
 
-需要 Node.js 22.13 或以上与 Corepack。将 `.env.example` 复制为项目根目录的 `.env`，设置至少 12 字符的 `ADMIN_PASSWORD`。如需在 API 重启后继续使用现有登录会话，可设置至少 32 字符的随机 `JWT_SECRET`。
+需要 Node.js 22.13 或以上与 Corepack。将 `.env.example` 复制为项目根目录的 `.env`，设置至少 6 字符的 `ADMIN_PASSWORD`。如需在 API 重启后继续使用现有登录会话，可设置至少 32 字符的随机 `JWT_SECRET`。
 
 ```powershell
 corepack pnpm install
@@ -27,3 +27,7 @@ corepack pnpm build
 ```
 
 构建产物位于 `packages/h5/dist` 和 `packages/admin/dist`。
+
+生产地址、服务目录和发布流程见 [生产部署](docs/生产部署.md)。生产后台的构建资源位于 `/admin/`，本地开发仍可使用后台端口的根路径。
+
+Android 源码在 `packages/android`，构建、签名及 APK 发布见 [Android 发布](docs/Android发布.md)。

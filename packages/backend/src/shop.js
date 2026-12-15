@@ -1,10 +1,13 @@
 import { createHash } from 'node:crypto'
 import bcrypt from 'bcryptjs'
-import { amount, commission, fail, quote, withdrawal } from './commerce.js'
+import { amount, commission, fail, orderTitle, quote, validPassword, withdrawal } from './commerce.js'
+import { drawDay, defaultWeights, generatePool, poolSize, validateWeights } from './draw.js'
 
 const fields = 'id, phone, name, role, parent_id, product, exchange_credit, balance, personal, team, created_at'
 const accounts = { product: 'product', exchange: 'exchange_credit', balance: 'balance' }
 const storeRoles = new Set(['flagship', 'community'])
+const sessionVersion = `COALESCE((SELECT MAX(e.id) FROM user_profile_edits e
+  WHERE e.user_id = u.id AND e.reset_session = 1), 0) AS session_version`
 
 function clean(value, label, max = 80, optional = false) {
   const result = typeof value === 'string' ? value.trim() : ''
@@ -16,6 +19,13 @@ function phoneNumber(value) {
   const phone = clean(value, '手机号', 11)
   if (!/^1\d{10}$/.test(phone)) throw fail('请输入 11 位手机号')
   return phone
+}
+
+function passwordHash(password) {
+  if (!validPassword(password)) {
+    throw fail('密码至少 6 个字符，最多 72 字节')
+  }
+  return bcrypt.hash(password, 11)
 }
 
 function publicUser(row) {
@@ -53,7 +63,7 @@ async function change(db, userId, account, delta, entry, referenceId, note) {
 }
 
 function publicOrder(row) {
-  return { ...row, store_name: row.store_name ?? '公司供货' }
+  return { ...row, title: orderTitle(row.kind, row.title), status: 'completed', store_name: row.store_name ?? '公司供货' }
 }
 
 const orderSelect = 'SELECT o.*, s.name AS store_name, s.phone AS store_phone, u.name AS buyer_name, u.phone AS buyer_phone FROM orders o JOIN users u ON u.id = o.user_id LEFT JOIN users s ON s.id = o.store_id'
@@ -65,11 +75,19 @@ function subtreeSql(select) {
   ) ${select}`
 }
 
-export function createShop(db) {
-  async function once(actor, requestId, data, operation) {
+async function sessionMatches(tx, id, version) {
+  const account = await tx.one(`SELECT ${sessionVersion} FROM users u WHERE u.id = ?`, [id])
+  return Boolean(account) && Number(account.session_version) === version
+}
+
+export function createShop(db, { clock = () => new Date() } = {}) {
+  async function once(actor, requestId, data, operation, authorization) {
     if (typeof requestId !== 'string' || !/^[A-Za-z0-9_-]{16,64}$/.test(requestId)) throw fail('缺少有效请求号')
     const fingerprint = createHash('sha256').update(JSON.stringify(data)).digest('hex')
     return db.write(async tx => {
+      if (authorization && !(await sessionMatches(tx, authorization.id, authorization.session))) {
+        throw fail('账户资料已变更，请重新登录', 401)
+      }
       const old = await tx.one('SELECT fingerprint, response FROM requests WHERE actor = ? AND request_id = ?', [actor, requestId])
       if (old) {
         if (old.fingerprint !== fingerprint) throw fail('请求号已用于其他操作', 409)
@@ -85,11 +103,8 @@ export function createShop(db) {
   async function register(input, admin = false) {
     const phone = phoneNumber(input.phone)
     const name = clean(input.name, '昵称', 40)
-    if (typeof input.password !== 'string' || input.password.length < 8 || Buffer.byteLength(input.password) > 72) {
-      throw fail('密码至少 8 个字符，最多 72 字节')
-    }
     const parentPhone = admin && !input.parentPhone ? null : phoneNumber(input.parentPhone)
-    const password = await bcrypt.hash(input.password, 11)
+    const password = await passwordHash(input.password)
     return db.write(async tx => {
       if (await tx.one('SELECT id FROM users WHERE phone = ?', [phone])) throw fail('手机号已注册', 409)
       let parentId = null
@@ -106,27 +121,57 @@ export function createShop(db) {
   }
 
   async function authenticate(phone, password) {
-    const account = await db.read(tx => tx.one('SELECT id, password FROM users WHERE phone = ?', [phoneNumber(phone)]))
-    if (!account || typeof password !== 'string' || !(await bcrypt.compare(password, account.password))) {
+    const account = await db.read(tx => tx.one(
+      `SELECT u.id, u.password, ${sessionVersion} FROM users u WHERE u.phone = ?`, [phoneNumber(phone)]))
+    if (!account || !validPassword(password) || !(await bcrypt.compare(password, account.password))) {
       throw fail('手机号或密码有误', 401)
     }
-    return account.id
+    return { id: account.id, session: Number(account.session_version) }
   }
 
-  async function order(id, input) {
+  async function validSession(id, version) {
+    return db.read(tx => sessionMatches(tx, id, version))
+  }
+
+  async function editUser(id, input) {
+    const name = input.name === undefined ? undefined : clean(input.name, '用户名', 40)
+    const phone = input.phone === undefined ? undefined : phoneNumber(input.phone)
+    const password = input.password === undefined || input.password === '' ? undefined : await passwordHash(input.password)
+    return db.write(async tx => {
+      const user = await userById(tx, id)
+      const nameChanged = name !== undefined && name !== user.name
+      const phoneChanged = phone !== undefined && phone !== user.phone
+      if (phoneChanged && await tx.one('SELECT id FROM users WHERE phone = ?', [phone])) {
+        throw fail('手机号已被其他用户使用', 409)
+      }
+      const changes = [nameChanged && 'name', phoneChanged && 'phone', password && 'password'].filter(Boolean)
+      if (!changes.length) return publicUser(user)
+      await tx.run('UPDATE users SET name = ?, phone = ?, password = COALESCE(?, password) WHERE id = ?',
+        [name ?? user.name, phone ?? user.phone, password ?? null, id])
+      await tx.run('INSERT INTO user_profile_edits (user_id, changed_fields, reset_session) VALUES (?, ?, ?)',
+        [id, changes.join(','), phoneChanged || password ? 1 : 0])
+      return publicUser(await userById(tx, id))
+    })
+  }
+
+  async function order(id, input, authorization) {
     const sku = clean(input.sku, '商品', 16)
     const method = input.method
     if (!['mail', 'pickup'].includes(method)) throw fail('请选择提货方式')
-    return once(`user:${id}`, input.requestId, ['order', sku, method, input.recipient, input.phone, input.address], async tx => {
+    const order = await once(`user:${id}`, input.requestId, ['order', sku, method, input.recipient, input.phone, input.address], async tx => {
       const user = await userById(tx, id)
       const item = quote(sku, user.role)
+      // HTTP requests carry a session. Check the quote only for new orders so historical retries still work.
+      if ((authorization || input.expectedCost !== undefined) && input.expectedCost !== item.cost) {
+        throw fail('价格已更新，请刷新后重新下单', 409)
+      }
       if (method === 'pickup' && !item.pickup) throw fail('开店和升级订单仅支持邮寄')
       const recipient = method === 'mail' ? clean(input.recipient, '收货人') : null
       const contact = method === 'mail' ? phoneNumber(input.phone) : null
       const address = method === 'mail' ? clean(input.address, '详细地址', 255) : null
       const opening = sku !== 'retail'
       if (opening && await tx.one('SELECT id FROM orders WHERE user_id = ? AND activation = ?', [id, 'pending'])) {
-        throw fail('已有待开通门店订单', 409)
+        throw fail('有历史门店订单待处理，请联系商城客服', 409)
       }
       const chain = await ancestors(tx, user)
       const store = method === 'pickup' ? chain.find(parent => storeRoles.has(parent.role)) : undefined
@@ -134,20 +179,87 @@ export function createShop(db) {
         (user_id, kind, title, cost, method, recipient, phone, address, store_id, target_role, activation, status)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [id, item.kind, item.title, item.cost, method, recipient, contact, address, store?.id ?? null,
-        opening ? item.role : null, opening ? 'pending' : 'none', method === 'pickup' ? 'pickup_pending' : 'mail_pending'])
+        opening ? item.role : null, opening ? 'active' : 'none', 'completed'])
       const orderId = result.insertId
       await change(tx, id, 'product', -item.cost, 'purchase', orderId, item.title)
       await tx.run('UPDATE users SET personal = personal + ? WHERE id = ?', [item.cost, id])
-      if (!opening && user.role === 'guest') await tx.run('UPDATE users SET role = ? WHERE id = ?', ['member', id])
+      if (opening || user.role === 'guest') await tx.run('UPDATE users SET role = ? WHERE id = ?', [item.role, id])
       for (const parent of chain) await tx.run('UPDATE users SET team = team + ? WHERE id = ?', [item.cost, parent.id])
-      for (const reward of commission(item.kind, chain)) {
+      for (const reward of commission(item.kind, chain, method)) {
         await change(tx, reward.id, 'balance', reward.amount, 'commission', orderId, item.title)
       }
       if (method === 'pickup' && store) {
-        await change(tx, store.id, 'exchange', 10000, 'retail_pickup', orderId, '零售包自提')
+        await change(tx, store.id, 'exchange', item.cost, 'retail_pickup', orderId, '零售包自提')
       }
-      return publicOrder(await tx.one(`${orderSelect} WHERE o.id = ?`, [orderId]))
+      if (sku === 'retail') {
+        const weights = await readDrawWeights(tx)
+        await tx.run('INSERT INTO draw_batches (user_id, order_id, config, results) VALUES (?, ?, ?, ?)',
+          [id, orderId, JSON.stringify(weights), JSON.stringify(generatePool(weights))])
+      }
+      return tx.one(`${orderSelect} WHERE o.id = ?`, [orderId])
+    }, authorization)
+    return publicOrder(order)
+  }
+
+  async function readDrawWeights(tx) {
+    const settings = await tx.one('SELECT config FROM draw_settings WHERE id = 1')
+    return settings ? JSON.parse(settings.config) : defaultWeights
+  }
+
+  async function setDrawWeights(input) {
+    const weights = validateWeights(input.weights)
+    return db.write(async tx => {
+      const config = JSON.stringify(weights)
+      if (await tx.one('SELECT id FROM draw_settings WHERE id = 1')) {
+        await tx.run('UPDATE draw_settings SET config = ? WHERE id = 1', [config])
+      } else {
+        await tx.run('INSERT INTO draw_settings (id, config) VALUES (1, ?)', [config])
+      }
+      return weights
     })
+  }
+
+  async function drawState(id) {
+    const now = clock()
+    const today = drawDay(now)
+    const refreshAfterMs = Date.parse(today + 'T00:00:00+08:00') + 86400000 - now.getTime() + 100
+    return db.read(async tx => {
+      const rows = await tx.all(`SELECT totals.remaining, totals.awarded, active.order_id, active.used_count,
+        active.awarded AS active_awarded, recent.draw_day, recent.amount, recent.created_at
+        FROM (SELECT COALESCE(SUM(? - used_count), 0) AS remaining, COALESCE(SUM(awarded), 0) AS awarded
+          FROM draw_batches WHERE user_id = ?) totals
+        LEFT JOIN (SELECT order_id, used_count, awarded FROM draw_batches WHERE user_id = ?
+          AND used_count < ? ORDER BY id LIMIT 1) active ON 1 = 1
+        LEFT JOIN (SELECT draw_day, amount, created_at FROM draw_records WHERE user_id = ?
+          ORDER BY draw_day DESC LIMIT 30) recent ON 1 = 1
+        ORDER BY recent.draw_day DESC`, [poolSize, id, id, poolSize, id])
+      const first = rows[0]
+      const active = first.order_id === null ? null : { orderId: first.order_id, used: first.used_count, awarded: first.active_awarded }
+      const records = first.draw_day ? rows.map(({ draw_day, amount, created_at }) => ({ draw_day, amount, created_at })) : []
+      return { remaining: Number(first.remaining), awarded: Number(first.awarded), active, today, refreshAfterMs,
+        drawnToday: first.draw_day === today, records }
+    })
+  }
+
+  async function draw(id, input, authorization) {
+    return once(`user:${id}`, input.requestId, ['draw'], async tx => {
+      const today = drawDay(clock())
+      if (await tx.one('SELECT id FROM draw_records WHERE user_id = ? AND draw_day = ?', [id, today])) {
+        throw fail('今天已抽过奖', 409)
+      }
+      const batch = await tx.one(
+        'SELECT id, order_id, results, used_count, awarded FROM draw_batches WHERE user_id = ? AND used_count < ? ORDER BY id LIMIT 1',
+        [id, poolSize])
+      if (!batch) throw fail('没有可用的抽奖机会', 409)
+      const amount = JSON.parse(batch.results)[batch.used_count] * 100
+      const result = await tx.run('INSERT INTO draw_records (user_id, batch_id, draw_day, amount) VALUES (?, ?, ?, ?)',
+        [id, batch.id, today, amount])
+      await tx.run('UPDATE draw_batches SET used_count = used_count + 1, awarded = awarded + ? WHERE id = ?',
+        [amount, batch.id])
+      if (amount) await change(tx, id, 'balance', amount, 'daily_draw', result.insertId, '每日抽奖')
+      return { orderId: batch.order_id, amount, drawDay: today, used: batch.used_count + 1,
+        awarded: Number(batch.awarded) + amount }
+    }, authorization)
   }
 
   async function team(id, parentId) {
@@ -166,12 +278,12 @@ export function createShop(db) {
     })
   }
 
-  async function transfer(id, input) {
+  async function transfer(id, input, authorization) {
     const receiver = phoneNumber(input.phone)
     const value = amount(input.amount)
     const current = await db.read(tx => tx.one('SELECT password FROM users WHERE id = ?', [id]))
     if (!current) throw fail('用户不存在', 404)
-    if (typeof input.password !== 'string' || !(await bcrypt.compare(input.password, current.password))) {
+    if (!validPassword(input.password) || !(await bcrypt.compare(input.password, current.password))) {
       throw fail('登录密码有误', 403)
     }
     return once(`user:${id}`, input.requestId, ['transfer', receiver, value], async tx => {
@@ -181,7 +293,7 @@ export function createShop(db) {
       await change(tx, id, 'product', -value, 'transfer_out', target.id, `转给 ${target.name}`)
       await change(tx, target.id, 'product', value, 'transfer_in', id, `收到 ${sender.name} 的产品券`)
       return { amount: value }
-    })
+    }, authorization)
   }
 
   function manual(id, input, isRedemption) {
@@ -196,7 +308,7 @@ export function createShop(db) {
     })
   }
 
-  function payout(id, input, admin) {
+  function payout(id, input, admin, authorization) {
     const value = amount(input.amount)
     const detail = admin ? { amount: value, fee: 0, net: value } : withdrawal(value)
     return once(admin ? 'admin' : `user:${id}`, input.requestId, ['withdrawal', id, value], async tx => {
@@ -206,30 +318,37 @@ export function createShop(db) {
       [id, detail.amount, detail.fee, detail.net, admin ? 'admin' : 'user', admin ? 'paid' : 'pending'])
       await change(tx, id, 'balance', -value, 'withdrawal', result.insertId, admin ? '管理员代提现' : '申请提现')
       return { id: result.insertId, ...detail }
-    })
+    }, authorization)
   }
 
   return {
-    register, authenticate, order, team, transfer,
+    register, authenticate, validSession, editUser, order, team, transfer, draw, drawState, setDrawWeights,
+    getDrawWeights: () => db.read(readDrawWeights),
     profile: id => db.read(async tx => publicUser(await userById(tx, id))),
     credit: (id, input) => manual(id, input, false),
     redeem: (id, input) => manual(id, input, true),
-    applyWithdrawal: (id, input) => payout(id, input, false),
+    applyWithdrawal: (id, input, authorization) => payout(id, input, false, authorization),
     directWithdrawal: (id, input) => payout(id, input, true),
     ledger(id, account) {
       if (!Object.hasOwn(accounts, account)) throw fail('账户类型无效')
-      return db.read(tx => tx.all('SELECT * FROM ledger WHERE user_id = ? AND account = ? ORDER BY id DESC LIMIT 200', [id, account]))
+      return db.read(async tx => {
+        const rows = await tx.all(`SELECT l.*, o.kind AS order_kind FROM ledger l
+          LEFT JOIN orders o ON l.entry IN ('purchase', 'commission') AND l.reference_id = o.id
+          WHERE l.user_id = ? AND l.account = ? ORDER BY l.id DESC LIMIT 200`, [id, account])
+        return rows.map(({ order_kind, ...row }) => ({ ...row, note: orderTitle(order_kind, row.note) }))
+      })
     },
     redemptions: (id, before) => db.read(tx => tx.all(
       'SELECT id, delta, note, created_at FROM ledger WHERE user_id = ? AND account = ? AND entry = ? AND id < ? ORDER BY id DESC LIMIT 50',
       [id, 'exchange', 'redeem', before])),
     orders: (id, before) => db.read(async tx => (await tx.all(
       `${orderSelect} WHERE o.user_id = ? AND o.id < ? ORDER BY o.id DESC LIMIT 50`, [id, before])).map(publicOrder)),
-    adminOrders: (before, status) => db.read(async tx => {
-      const constraint = status === 'pending' ? 'o.activation = ?' : 'o.status = ?'
-      return (await tx.all(`${orderSelect} WHERE o.id < ? ${status ? `AND ${constraint}` : ''} ORDER BY o.id DESC LIMIT 50`,
-        status ? [before, status] : [before])).map(publicOrder)
-    }),
+    retailMailAddress: id => db.read(async tx => (await tx.one(
+      'SELECT recipient, phone, address FROM orders WHERE user_id = ? AND kind = ? AND method = ? ORDER BY id DESC LIMIT 1',
+      [id, 'retail', 'mail'])) ?? null),
+    adminOrders: (before, method) => db.read(async tx => (await tx.all(
+      `${orderSelect} WHERE o.id < ? ${method ? 'AND o.method = ?' : ''} ORDER BY o.id DESC LIMIT 50`,
+      method ? [before, method] : [before])).map(publicOrder)),
     orderTotal: () => db.read(async tx => {
       const entry = await tx.one('SELECT COUNT(*) AS count, COALESCE(SUM(cost), 0) AS total FROM orders')
       return { count: Number(entry.count), total: Number(entry.total) }
@@ -241,22 +360,6 @@ export function createShop(db) {
     users: (term = '') => db.read(async tx => (await tx.all(
       `SELECT ${fields} FROM users WHERE phone LIKE ? OR name LIKE ? ORDER BY id DESC LIMIT 200`,
       [`%${term.slice(0, 40)}%`, `%${term.slice(0, 40)}%`])).map(publicUser)),
-    activate: id => db.write(async tx => {
-      const item = await tx.one('SELECT id, user_id, activation, target_role FROM orders WHERE id = ?', [id])
-      if (!item || item.activation !== 'pending') throw fail('订单没有待开通门店', 409)
-      await tx.run('UPDATE users SET role = ? WHERE id = ?', [item.target_role, item.user_id])
-      await tx.run('UPDATE orders SET activation = ? WHERE id = ?', ['active', id])
-      return { id }
-    }),
-    fulfill: (id, input) => db.write(async tx => {
-      const item = await tx.one('SELECT method, status FROM orders WHERE id = ?', [id])
-      if (!item) throw fail('订单不存在', 404)
-      const mail = item.method === 'mail'
-      if (item.status !== (mail ? 'mail_pending' : 'pickup_pending')) throw fail('订单已处理', 409)
-      const logistics = mail ? clean(input.logistics, '物流信息', 255) : null
-      await tx.run('UPDATE orders SET status = ?, logistics = ? WHERE id = ?', [mail ? 'shipped' : 'collected', logistics, id])
-      return { id }
-    }),
     reviewWithdrawal: (id, input) => db.write(async tx => {
       const decision = input.decision
       if (!['paid', 'reject'].includes(decision)) throw fail('处理方式无效')

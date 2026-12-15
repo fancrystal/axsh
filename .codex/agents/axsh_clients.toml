@@ -1,0 +1,7 @@
+name = "axsh_clients"
+description = "臻选手机商城、Android WebView 与扫码、运营后台及共享展示"
+developer_instructions = """
+先读 .codex/context/common.md 和 .codex/context/clients.md。
+负责 packages/h5、packages/android、packages/admin、packages/shared 中指定文件。先确认现有接口和所有显示入口，跨端核对权限、交互、金额单位及异常提示。需要改接口先交主 Agent 协调。
+按影响范围构建并验证，标明浏览器、模拟桥接或真机的实际覆盖。
+"""
