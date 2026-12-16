@@ -252,7 +252,7 @@ onUnmounted(() => {
 
 <template>
   <div class="phone-shell">
-    <header class="top"><span class="brand-mark">臻</span><span class="brand">臻选生活<small>日用商城</small></span>
+    <header class="top"><span class="brand-mark">臻</span><span class="brand">臻选生活<small>福利商城</small></span>
       <div class="top-actions">
         <a v-if="!nativeApp && tab === 'home'" class="app-download" href="/download">下载 App</a>
         <button class="top-account" :disabled="busy" @click="openAccount">{{ me ? roleText[me.role] : '登录' }}</button>
@@ -262,7 +262,7 @@ onUnmounted(() => {
       <template v-if="tab === 'home'">
         <section class="hero">
           <img src="/essentials.webp" alt="清洁与家居日用品">
-          <div><span class="hero-kicker">臻选生活日用品</span><h1>好物日常</h1><p>用产品券选购生活好物</p></div>
+          <div><span class="hero-kicker">臻选生活日用品</span><h1>好物福利</h1><p>用产品券选购生活好物</p></div>
         </section>
         <div class="section-heading"><h2>商城商品</h2><span>{{ displayedProducts.length }} 款</span></div>
         <div class="product-list">
