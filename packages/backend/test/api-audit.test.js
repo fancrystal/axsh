@@ -112,14 +112,14 @@ test('all HTTP routes support the storefront and admin settlement workflow', asy
   assert.equal((await call('/team', rootToken)).teamCount, 1)
   await call(`/team?parent=${root.id}`, buyer, undefined, 404)
   assert.deepEqual(await call('/admin/orders/total', admin), { count: 5, total: 4019200 })
-  assert.equal((await call('/me', rootToken)).balance, 562300)
+  assert.equal((await call('/me', rootToken)).balance, 563300)
 
   const withdrawal = await call('/withdrawals', rootToken, { amount: '85.50', ...key() })
   assert.equal(withdrawal.fee, 513)
   assert.equal(withdrawal.net, 8037)
   assert.equal((await call('/admin/withdrawals?status=pending', admin))[0].id, withdrawal.id)
   await call(`/admin/withdrawals/${withdrawal.id}/review`, admin, { decision: 'reject', reason: '审核测试' })
-  assert.equal((await call('/me', rootToken)).balance, 562300)
+  assert.equal((await call('/me', rootToken)).balance, 563300)
   const approved = await call('/withdrawals', rootToken, { amount: '80', ...key() })
   await call(`/admin/withdrawals/${approved.id}/review`, admin, { decision: 'paid' })
   await call(`/admin/withdrawals/${approved.id}/review`, admin, { decision: 'paid' }, 409)
@@ -132,7 +132,7 @@ test('all HTTP routes support the storefront and admin settlement workflow', asy
   assert.equal(dashboard.users.count, 2)
   assert.equal(dashboard.orders.count, 5)
   assert.equal(dashboard.orders.total, 4019200)
-  assert.equal(dashboard.wallet.commission, 562300)
+  assert.equal(dashboard.wallet.commission, 563300)
   assert.equal(dashboard.withdrawals.paidCount, 2)
   assert.equal(dashboard.trend.length, 30)
   assert.equal(dashboard.trend.at(-1).orders, 5)
@@ -173,4 +173,28 @@ test('all HTTP routes support the storefront and admin settlement workflow', asy
     assert.equal(order.cost, 10000)
   }
   assert.equal((await call('/draw', legacyLogin.token)).remaining, 0)
+
+  const path = '/balance-to-product'
+  const convert = { amount: '12.50', ...key() }
+  const before = await call('/me', rootToken)
+  await call(path, null, convert, 401)
+  await call(path, admin, convert, 401)
+  await call(path, legacyLogin.token, convert, 409)
+  await call(path, rootToken, { amount: '1' }, 400)
+  for (const amount of [-1, 0, '0.001', [1], null, '1e2']) {
+    await call(path, rootToken, { ...convert, amount }, 400)
+  }
+  await call(path, rootToken, { ...convert, direction: 'product_to_balance' }, 400)
+  await call(path, rootToken, { ...convert, userId: legacy.id }, 400)
+  const expected = { amount: 1250, balance: before.balance - 1250, product: before.product + 1250 }
+  const replies = await Promise.all([call(path, rootToken, convert), call(path, rootToken, convert)])
+  assert.deepEqual(replies, [expected, expected])
+  await call(path, rootToken, { ...convert, amount: 13 }, 409)
+  await call('/withdrawals', rootToken, { ...convert, amount: 80 }, 409)
+  assert.deepEqual(await call('/me', rootToken), { ...before, balance: expected.balance, product: expected.product })
+  for (const [account, delta] of [['balance', -1250], ['product', 1250]]) {
+    const rows = await call('/ledger/' + account, rootToken)
+    assert.deepEqual(rows.filter(row => row.entry === 'balance_to_product').map(row => row.delta), [delta])
+  }
+  assert.equal((await call('/me', legacyLogin.token)).product, legacy.product)
 })

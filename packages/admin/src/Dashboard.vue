@@ -10,7 +10,7 @@ const busy = ref(false)
 const period = ref(7)
 const metric = ref('sales')
 const metrics = { sales: '成交额', orders: '订单量', users: '新增用户' }
-const productNames = { retail: '零售包', flagship: roleText.flagship, community: roleText.community, upgrade: '社区店升级旗舰店' }
+const productNames = { retail: '零售商品', flagship: roleText.flagship, community: roleText.community, upgrade: '社区店升级旗舰店' }
 const count = value => Number(value || 0).toLocaleString('zh-CN')
 const trend = computed(() => data.value?.trend.slice(-period.value) ?? [])
 const max = computed(() => Math.max(1, ...trend.value.map(day => day[metric.value])))

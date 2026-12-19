@@ -49,12 +49,13 @@ input, select, textarea { padding: 9px 10px; border: 1px solid #dce7dd; backgrou
 .overlay { position: fixed; inset: 0; display: grid; place-items: center; background: #1b3529a8; padding: 12px; }
 .dialog { width: min(100%, 500px); max-height: 88dvh; overflow: auto; }
 .dialog > .row:first-child, .dialog > p { margin-bottom: 12px; }
+.dialog > .notice.error { position: sticky; top: 0; z-index: 1; }
 .record { border-top: 1px solid var(--line); padding: 9px 2px; }
 @media (max-width: 710px) {
   .layout { grid-template-columns: 1fr; }
   aside { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; padding: 9px 13px; }
   .brand { padding: 3px 3px 8px; flex: 1; }
-  nav { display: flex; order: 3; width: 100%; }
+  nav { display: flex; flex-wrap: wrap; order: 3; width: 100%; }
   .logout { margin: 0; }
   .workspace { padding-top: 17px; }
   .signin { margin-inline: 12px; }

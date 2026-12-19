@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import bcrypt from 'bcryptjs'
-import { amount, commission, fail, orderTitle, quote, validPassword, withdrawal } from './commerce.js'
+import { amount, catalog, commission, fail, orderTitle, quote, validPassword, withdrawal } from './commerce.js'
+import { listRetail, getRetail, createRetail, updateRetail, snapshotRetail } from './retail.js'
 import { drawDay, defaultWeights, generatePool, poolSize, validateWeights } from './draw.js'
 
 const fields = 'id, phone, name, role, parent_id, product, exchange_credit, balance, personal, team, created_at'
@@ -66,7 +67,10 @@ function publicOrder(row) {
   return { ...row, title: orderTitle(row.kind, row.title), status: 'completed', store_name: row.store_name ?? '公司供货' }
 }
 
-const orderSelect = 'SELECT o.*, s.name AS store_name, s.phone AS store_phone, u.name AS buyer_name, u.phone AS buyer_phone FROM orders o JOIN users u ON u.id = o.user_id LEFT JOIN users s ON s.id = o.store_id'
+const orderSelect = `SELECT o.*, s.name AS store_name, s.phone AS store_phone, u.name AS buyer_name,
+  u.phone AS buyer_phone, p.product_id, p.version AS product_version, p.description AS product_description
+  FROM orders o JOIN users u ON u.id = o.user_id LEFT JOIN users s ON s.id = o.store_id
+  LEFT JOIN order_products p ON p.order_id = o.id`
 
 function subtreeSql(select) {
   return `WITH RECURSIVE network AS (
@@ -158,9 +162,23 @@ export function createShop(db, { clock = () => new Date() } = {}) {
     const sku = clean(input.sku, '商品', 16)
     const method = input.method
     if (!['mail', 'pickup'].includes(method)) throw fail('请选择提货方式')
-    const order = await once(`user:${id}`, input.requestId, ['order', sku, method, input.recipient, input.phone, input.address], async tx => {
+    const fingerprint = ['order', sku, method, input.recipient, input.phone, input.address]
+    const selected = input.productId !== undefined || input.productVersion !== undefined
+    if (selected) fingerprint.push(input.productId, input.productVersion)
+    const order = await once(`user:${id}`, input.requestId, fingerprint, async tx => {
       const user = await userById(tx, id)
-      const item = quote(sku, user.role)
+      let item = quote(sku, user.role)
+      if (sku === 'retail') {
+        // Clients predating the catalog only know the original retail package.
+        const productId = selected ? input.productId : 1
+        const product = await getRetail(tx, productId)
+        if ((selected ? input.productVersion : 1) !== product.version) {
+          throw fail('商品已更新，请刷新后重新下单', 409)
+        }
+        item = { ...item, ...product }
+      } else if (selected) {
+        throw fail('门店商品无需指定零售商品')
+      }
       // HTTP requests carry a session. Check the quote only for new orders so historical retries still work.
       if ((authorization || input.expectedCost !== undefined) && input.expectedCost !== item.cost) {
         throw fail('价格已更新，请刷新后重新下单', 409)
@@ -181,11 +199,12 @@ export function createShop(db, { clock = () => new Date() } = {}) {
       [id, item.kind, item.title, item.cost, method, recipient, contact, address, store?.id ?? null,
         opening ? item.role : null, opening ? 'active' : 'none', 'completed'])
       const orderId = result.insertId
+      if (sku === 'retail') await snapshotRetail(tx, orderId, item)
       await change(tx, id, 'product', -item.cost, 'purchase', orderId, item.title)
       await tx.run('UPDATE users SET personal = personal + ? WHERE id = ?', [item.cost, id])
       if (opening || user.role === 'guest') await tx.run('UPDATE users SET role = ? WHERE id = ?', [item.role, id])
       for (const parent of chain) await tx.run('UPDATE users SET team = team + ? WHERE id = ?', [item.cost, parent.id])
-      for (const reward of commission(item.kind, chain, method)) {
+      for (const reward of commission(item.kind, chain, method, item.rates)) {
         await change(tx, reward.id, 'balance', reward.amount, 'commission', orderId, item.title)
       }
       if (method === 'pickup' && store) {
@@ -296,6 +315,21 @@ export function createShop(db, { clock = () => new Date() } = {}) {
     }, authorization)
   }
 
+  function balanceToProduct(id, input, authorization) {
+    if (Object.keys(input).some(key => key !== 'amount' && key !== 'requestId')) {
+      throw fail('仅支持本人余额转产品券')
+    }
+    if (!['string', 'number'].includes(typeof input.amount)) throw fail('请输入有效金额')
+    const value = amount(input.amount)
+    const entry = 'balance_to_product'
+    return once(`user:${id}`, input.requestId, [entry, value], async tx => {
+      await change(tx, id, 'balance', -value, entry, null, '余额转产品券')
+      await change(tx, id, 'product', value, entry, null, '余额转产品券')
+      const { balance, product } = await userById(tx, id)
+      return { amount: value, balance, product }
+    }, authorization)
+  }
+
   function manual(id, input, isRedemption) {
     const value = amount(input.amount)
     const note = clean(input.note, '备注', 200, true)
@@ -322,7 +356,11 @@ export function createShop(db, { clock = () => new Date() } = {}) {
   }
 
   return {
-    register, authenticate, validSession, editUser, order, team, transfer, draw, drawState, setDrawWeights,
+    register, authenticate, validSession, editUser, order, team, transfer, balanceToProduct, draw, drawState, setDrawWeights,
+    catalog: () => db.read(async tx => catalog(await listRetail(tx))),
+    retailProducts: () => db.read(listRetail),
+    createProduct: input => once('admin', input.requestId, ['createProduct', input], tx => createRetail(tx, input)),
+    updateProduct: (id, input) => db.write(tx => updateRetail(tx, id, input)),
     getDrawWeights: () => db.read(readDrawWeights),
     profile: id => db.read(async tx => publicUser(await userById(tx, id))),
     credit: (id, input) => manual(id, input, false),

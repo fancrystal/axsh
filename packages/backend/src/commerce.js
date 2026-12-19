@@ -8,8 +8,8 @@ const products = {
 }
 const upgrade = { ...products.community, kind: 'upgrade', title: '社区店升级旗舰店', cost: products.community.cost - products.flagship.cost }
 const rates = {
-  retail: { member: 2200, flagship: 3500, community: 4000 },
-  flagship: { member: 15000, flagship: 87600, community: 115200 },
+  retail: { member: 2200, flagship: 3500, community: 4500 },
+  flagship: { member: 15000, flagship: 87600, community: 106800 },
   community: { member: 100000, flagship: 356000, community: 555300 }
 }
 rates.upgrade = Object.fromEntries(Object.entries(rates.community).map(([role, value]) => [role, value - rates.flagship[role]]))
@@ -28,8 +28,11 @@ export function orderTitle(kind, fallback) {
   return fallback
 }
 
-export function catalog() {
-  return Object.values(products)
+export function catalog(retailProducts) {
+  return [
+    ...retailProducts.map(product => ({ ...products.retail, ...product })),
+    products.flagship, products.community
+  ]
 }
 
 export function quote(kind, role) {
@@ -39,13 +42,13 @@ export function quote(kind, role) {
   return kind === 'community' && role === 'flagship' ? upgrade : products[kind]
 }
 
-export function commission(kind, ancestors, method) {
+export function commission(kind, ancestors, method, schedule = rates[kind]) {
   const mailingDeduction = kind === 'retail' && method === 'mail' ? 1000 : 0
   let paid = 0
   const recipients = []
   for (const { id, role } of ancestors) {
     const isStore = role === 'flagship' || role === 'community'
-    const value = (rates[kind][role] ?? 0) - (isStore ? mailingDeduction : 0)
+    const value = (schedule[role] ?? 0) - (isStore ? mailingDeduction : 0)
     if (value <= paid) continue
     recipients.push({ id, amount: value - paid })
     paid = value

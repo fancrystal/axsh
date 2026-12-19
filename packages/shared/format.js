@@ -9,10 +9,11 @@ export const requestId = () => Array.from(globalThis.crypto.getRandomValues(new 
   byte => byte.toString(16).padStart(2, '0')).join('')
 
 export async function api(path, token, data) {
+  const binary = data instanceof Blob
   const response = await fetch(`/api${path}`, {
     method: data === undefined ? 'GET' : 'POST',
-    headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(data === undefined ? {} : { 'Content-Type': 'application/json' }) },
-    body: data === undefined ? undefined : JSON.stringify(data)
+    headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(data === undefined ? {} : { 'Content-Type': binary ? data.type : 'application/json' }) },
+    body: binary ? data : JSON.stringify(data)
   })
   const payload = await response.json().catch(() => ({}))
   if (!response.ok) throw Object.assign(new Error(payload.error || '请求失败，请稍后重试'), { status: response.status })

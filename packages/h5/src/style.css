@@ -48,6 +48,9 @@ small { font-size: 12px; }
 .product-picture span { width: 40px; height: 40px; display: grid; place-items: center; border: 1px solid currentColor; border-radius: 12px; font: 22px SimSun, serif; }
 .product-picture.community { color: #835835; background: #f1e9d7; }
 .product-info { flex: 1; min-width: 0; }
+.product-info, .detail-desc, .sheet-header h2, .order-total strong, .order h2 { overflow-wrap: anywhere; }
+.product-info p:not(.price) { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.detail-desc { white-space: pre-line; }
 .product h3 { font-size: 15px; }
 .product p { margin-top: 5px; color: var(--muted); font-size: 11px; }
 .product p.price { color: #88633a; }

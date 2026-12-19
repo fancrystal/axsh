@@ -1,12 +1,15 @@
 <script setup>
 import { onMounted, ref } from 'vue'
 import DrawSettings from './DrawSettings.vue'
+import ProductImages from './ProductImages.vue'
 import Dashboard from './Dashboard.vue'
 import { accountText, api, date, number, requestId, roleText, withdrawalText } from '../../shared/format.js'
 
-const tabs = { dashboard: '经营大盘', users: '用户管理', orders: '订单管理', withdrawals: '提现管理', draw: '抽奖设置' }
+const tabs = { dashboard: '经营大盘', users: '用户管理', products: '商品管理', orders: '订单管理', withdrawals: '提现管理', draw: '抽奖设置' }
+const tiers = ['member', 'flagship', 'community']
+const products = ref([])
 const actionText = { create: '添加用户', edit: '编辑用户', credit: '发放产品券', redeem: '扣券提货', withdrawals: '管理员代提现',
-  ledger: '账户流水', reject: '驳回提现' }
+  ledger: '账户流水', reject: '驳回提现', addProduct: '新增零售商品', editProduct: '编辑零售商品' }
 const token = ref(sessionStorage.getItem('axsh-admin') || '')
 const tab = ref('dashboard')
 const login = ref({ username: 'admin', password: '' })
@@ -47,13 +50,15 @@ function logout() {
   tab.value = 'dashboard'
   modal.value = null
   users.value = []
+  products.value = []
   orders.value = []
   withdrawals.value = []
 }
 
 async function refresh() {
   if (tab.value === 'draw' || tab.value === 'dashboard') return
-  if (tab.value === 'users') users.value = await fetchApi(`/users?q=${encodeURIComponent(query.value)}`)
+  if (tab.value === 'products') products.value = await fetchApi('/products')
+  else if (tab.value === 'users') users.value = await fetchApi(`/users?q=${encodeURIComponent(query.value)}`)
   else {
     if (tab.value === 'orders') totals.value = await fetchApi('/orders/total')
     await loadPage()
@@ -86,6 +91,55 @@ async function select(key, status = '') {
   filter.value = status
   more.value = false
   await run(refresh)
+}
+
+function editProduct(product) {
+  notice.value = ''
+  modal.value = {
+    type: product ? 'editProduct' : 'addProduct',
+    product,
+    pictures: (product?.images ?? []).map(url => ({ url })),
+    form: {
+      title: product?.title ?? '128 产品券零售包', description: product?.description ?? '清洁、纸品与居家日用',
+      cost: product ? product.cost / 100 : 128,
+      rates: product ? Object.fromEntries(tiers.map(key => [key, product.rates[key] / 100]))
+        : { member: 22, flagship: 35, community: 45 },
+      ...(product ? { version: product.version } : { requestId: requestId() })
+    }
+  }
+}
+
+function cents(value) {
+  if (!/^\d+(\.\d{1,2})?$/.test(value)) throw new Error('金额须为非负数，最多两位小数')
+  const [whole, fraction = ''] = String(value).split('.')
+  const amount = Number(whole + fraction.padEnd(2, '0'))
+  if (!Number.isSafeInteger(amount) || amount > 9999999999) throw new Error('金额不能超过 99,999,999.99')
+  return amount
+}
+
+function saveProduct() {
+  const { product, form, pictures } = modal.value
+  return run(async () => {
+    if (!form.title.trim()) throw new Error('请填写商品名称')
+    const cost = cents(form.cost)
+    const rates = Object.fromEntries(tiers.map(key => [key, cents(form.rates[key])]))
+    if (!cost) throw new Error('售价必须大于 0')
+    if (rates.member > rates.flagship || rates.flagship > rates.community || rates.community > cost)
+      throw new Error('佣金档位需满足会员 ≤ 社区店 ≤ 旗舰店 ≤ 售价')
+    const images = []
+    for (const picture of pictures) {
+      if (!picture.url) {
+        const uploaded = await fetchApi('/product-images', picture.file)
+        if (!uploaded?.url) throw new Error('图片上传失败，请重新保存')
+        picture.url = uploaded.url
+      }
+      if (images.includes(picture.url)) throw new Error('详情图重复，请移除重复图片')
+      images.push(picture.url)
+    }
+    await fetchApi(product ? `/products/${product.id}` : '/products', { ...form, cost, rates, images })
+    modal.value = null
+    await refresh()
+  }, '商品已保存')
 }
 
 function userAction(type, user) {
@@ -158,10 +212,29 @@ onMounted(() => { if (token.value) run(refresh) })
     </aside>
     <main class="workspace">
       <header class="row"><h1>{{ tabs[tab] }}</h1>
+        <button v-if="tab === 'products'" class="primary" :disabled="busy" @click="editProduct()">新增零售商品</button>
         <button v-if="tab === 'users'" class="primary" @click="modal = { type: 'create', form: { phone: '', name: '', parentPhone: '', password: '' } }">添加用户</button>
       </header>
       <p v-if="notice" class="notice" :class="{ error: isError }" role="status">{{ notice }}</p>
       <Dashboard v-if="tab === 'dashboard'" :token="token" @unauthorized="logout" @navigate="select" />
+      <section v-if="tab === 'products'" class="panel">
+        <div class="filters"><button :disabled="busy" @click="run(refresh)">刷新</button>零售商品共 {{ products.length }} 款</div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>商品名称与简介</th><th>售价（产品券）</th>
+              <th v-for="tier in tiers" :key="tier">{{ roleText[tier] }}佣金<small>自提 / 邮寄（元）</small></th>
+              <th>操作</th></tr></thead>
+            <tbody><tr v-for="product in products" :key="product.id">
+              <td><b>{{ product.title }}</b><small>{{ product.description }}</small></td>
+              <td>{{ number(product.cost) }}</td>
+              <td v-for="tier in tiers" :key="tier">{{ number(product.rates[tier]) }} /
+                {{ number(Math.max(0, product.rates[tier] - (tier === 'member' ? 0 : 1000))) }}</td>
+              <td><button :disabled="busy" @click="editProduct(product)">编辑</button></td>
+            </tr></tbody>
+          </table>
+        </div>
+        <small>表中为各档累计佣金，实际按级差发放。邮寄时社区店、旗舰店档位各减 10 元，最低为 0，会员不变。</small>
+      </section>
       <section v-if="tab === 'users'" class="panel">
         <form class="filters" @submit.prevent="run(refresh)">
           <input aria-label="搜索用户" v-model.trim="query" placeholder="搜索手机号或用户名"><button>搜索</button>
@@ -237,6 +310,17 @@ onMounted(() => { if (token.value) run(refresh) })
         </div>
         <p v-if="!ledger.length" class="empty">暂无流水</p>
       </template>
+      <form v-else-if="modal.type === 'addProduct' || modal.type === 'editProduct'" @submit.prevent="saveProduct">
+        <label>商品名称<input v-model.trim="modal.form.title" maxlength="80" required :disabled="busy"></label>
+        <label>商品简介（可选）<textarea v-model.trim="modal.form.description" rows="3" maxlength="255" :disabled="busy"></textarea></label>
+        <label>售价（产品券）<input v-model.trim="modal.form.cost" inputmode="decimal" required :disabled="busy"></label>
+        <label v-for="tier in tiers" :key="tier">{{ roleText[tier] }}佣金（元）
+          <input v-model.trim="modal.form.rates[tier]" inputmode="decimal" required :disabled="busy">
+        </label>
+        <small>按自提档位填写，会员 ≤ 社区店 ≤ 旗舰店 ≤ 售价。邮寄时两个门店档位各减 10 元，会员不变。</small>
+        <ProductImages v-model="modal.pictures" :busy="busy" :original="modal.product?.id === 1" @process="run" />
+        <button class="primary" :disabled="busy">{{ busy ? '处理中…' : '保存商品' }}</button>
+      </form>
       <form v-else @submit.prevent="submit">
         <template v-if="modal.type === 'create'">
           <label>手机号<input v-model.trim="modal.form.phone" maxlength="11" required></label>

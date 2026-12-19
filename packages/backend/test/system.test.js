@@ -54,7 +54,7 @@ test('orders, differential commissions, redemption, upgrade and withdrawal use t
   assert.equal(first.id, second.id)
   assert.equal(first.store_id, b.id)
   const after = await Promise.all([a, b, c].map(user => shop.profile(user.id)))
-  assert.deepEqual(after.map((user, i) => user.balance - before[i].balance), [2200, 1300, 500])
+  assert.deepEqual(after.map((user, i) => user.balance - before[i].balance), [2200, 1300, 1000])
   assert.equal(after[1].exchange, 12800)
   assert.equal(after[2].exchange, 0)
   assert.deepEqual(after.map((user, i) => user.team - before[i].team), [12800, 12800, 12800])

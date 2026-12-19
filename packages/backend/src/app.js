@@ -1,8 +1,9 @@
 import express from 'express'
+import { createHash } from 'node:crypto'
 import rateLimit from 'express-rate-limit'
 import bcrypt from 'bcryptjs'
 import jwt from 'jsonwebtoken'
-import { catalog, fail, validPassword } from './commerce.js'
+import { fail, validPassword } from './commerce.js'
 import { createShop } from './shop.js'
 import { dashboard } from './dashboard.js'
 
@@ -64,7 +65,33 @@ export async function createApp(db, { secret, adminName = 'admin', adminPassword
     await db.read(tx => tx.one('SELECT 1 AS ready'))
     return { ok: true }
   }))
-  app.get('/api/products', send(() => catalog()))
+  app.get('/api/products', send(() => shop.catalog()))
+  app.get('/api/admin/products', admin, send(() => shop.retailProducts()))
+  app.post('/api/admin/products', admin, send(req => shop.createProduct(body(req))))
+  app.post('/api/admin/products/:id', admin, send(req => shop.updateProduct(positiveId(req.params.id), body(req))))
+  app.post('/api/admin/product-images', admin, express.raw({ type: 'image/jpeg', limit: 900 * 1024 }), send(async req => {
+    const image = req.body
+    if (!Buffer.isBuffer(image) || image.length < 32 || image.readUIntBE(0, 3) !== 0xffd8ff ||
+        image.readUInt16BE(image.length - 2) !== 0xffd9) throw fail('请选择有效的 JPEG 图片')
+    const hash = createHash('sha256').update(image).digest('hex')
+    await db.write(async tx => {
+      if (!await tx.one('SELECT hash FROM product_images WHERE hash = ?', [hash])) {
+        await tx.run('INSERT INTO product_images (hash, content) VALUES (?, ?)', [hash, image])
+      }
+    })
+    return { url: '/api/product-images/' + hash }
+  }))
+  app.get('/api/product-images/:hash', async (req, res, next) => {
+    try {
+      const { hash } = req.params
+      if (!/^[a-f0-9]{64}$/.test(hash)) throw fail('图片不存在', 404)
+      const image = await db.read(tx => tx.one('SELECT content FROM product_images WHERE hash = ?', [hash]))
+      if (!image) throw fail('图片不存在', 404)
+      res.set('Cache-Control', 'public, max-age=31536000, immutable').type('image/jpeg').send(Buffer.from(image.content))
+    } catch (error) {
+      next(error)
+    }
+  })
   app.post('/api/register', authLimit, send(async req => {
     const account = await shop.register(body(req))
     return { token: token('user', account.id, 0) }
@@ -80,6 +107,7 @@ export async function createApp(db, { secret, adminName = 'admin', adminPassword
   app.get('/api/orders/retail-mail-address', user, send(req => shop.retailMailAddress(req.identity)))
   app.post('/api/orders', user, send(req => shop.order(req.identity, body(req), req.userSession)))
   app.post('/api/transfer', user, transferLimit, send(req => shop.transfer(req.identity, body(req), req.userSession)))
+  app.post('/api/balance-to-product', user, send(req => shop.balanceToProduct(req.identity, body(req), req.userSession)))
   app.get('/api/ledger/:account', user, send(req => shop.ledger(req.identity, req.params.account)))
   app.get('/api/redemptions', user, send(req => shop.redemptions(req.identity, cursor(req))))
   app.get('/api/withdrawals', user, send(req => shop.withdrawals(req.identity)))
@@ -114,6 +142,7 @@ export async function createApp(db, { secret, adminName = 'admin', adminPassword
   app.post('/api/admin/draw/settings', admin, send(req => shop.setDrawWeights(body(req))))
   app.use((_req, _res, next) => next(fail('页面不存在', 404)))
   app.use((error, _req, res, _next) => {
+    if (error.type === 'entity.too.large') return res.status(413).json({ error: '上传内容过大，请缩小后重试' })
     const status = Number.isInteger(error.status) ? error.status : 500
     if (status >= 500) console.error(error)
     res.status(status).json({ error: status >= 500 ? '系统暂时无法处理请求' :

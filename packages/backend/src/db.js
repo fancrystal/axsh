@@ -1,8 +1,13 @@
 import { mkdirSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import mysql from 'mysql2/promise'
+import { seedRetail } from './retail.js'
 
-const tables = ({ id, text }) => [
+const retailFields = `title VARCHAR(80) NOT NULL, description VARCHAR(255) NOT NULL, cost BIGINT NOT NULL,
+  member_rate BIGINT NOT NULL, flagship_rate BIGINT NOT NULL, community_rate BIGINT NOT NULL,
+  version BIGINT NOT NULL DEFAULT 1`
+
+const tables = ({ id, text, blob }) => [
   'CREATE TABLE IF NOT EXISTS write_lock (id INTEGER PRIMARY KEY)',
   `CREATE TABLE IF NOT EXISTS users (
     id ${id}, phone VARCHAR(20) NOT NULL UNIQUE, name VARCHAR(80) NOT NULL, password VARCHAR(100) NOT NULL,
@@ -17,6 +22,16 @@ const tables = ({ id, text }) => [
     store_id BIGINT, target_role VARCHAR(16), activation VARCHAR(12) NOT NULL,
     status VARCHAR(20) NOT NULL, logistics VARCHAR(255), created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (user_id) REFERENCES users(id), FOREIGN KEY (store_id) REFERENCES users(id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS retail_products (id ${id}, ${retailFields})`,
+  `CREATE TABLE IF NOT EXISTS product_images (hash VARCHAR(64) NOT NULL PRIMARY KEY, content ${blob} NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS retail_galleries (
+    product_id BIGINT NOT NULL, version BIGINT NOT NULL, urls ${text} NOT NULL,
+    PRIMARY KEY (product_id, version), FOREIGN KEY (product_id) REFERENCES retail_products(id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS order_products (
+    order_id BIGINT PRIMARY KEY, product_id BIGINT NOT NULL, ${retailFields},
+    FOREIGN KEY (order_id) REFERENCES orders(id), FOREIGN KEY (product_id) REFERENCES retail_products(id)
   )`,
   `CREATE TABLE IF NOT EXISTS ledger (
     id ${id}, user_id BIGINT NOT NULL, account VARCHAR(16) NOT NULL, delta BIGINT NOT NULL,
@@ -65,8 +80,9 @@ export async function openDatabase({ file = ':memory:', mysqlOptions } = {}) {
     pool.on('connection', connection => connection.query("SET time_zone = '+00:00'"))
     const source = connection => scoped(async (sql, args) => (await connection.execute(sql, args))[0])
     try {
-      for (const sql of tables({ id: 'BIGINT AUTO_INCREMENT PRIMARY KEY', text: 'TEXT' })) await pool.query(sql + ' ENGINE=InnoDB')
+      for (const sql of tables({ id: 'BIGINT AUTO_INCREMENT PRIMARY KEY', text: 'TEXT', blob: 'MEDIUMBLOB' })) await pool.query(sql + ' ENGINE=InnoDB')
       await pool.query('INSERT IGNORE INTO write_lock (id) VALUES (1)')
+      await seedRetail(source(pool), 'INSERT IGNORE')
     } catch (error) {
       await pool.end()
       throw error
@@ -96,7 +112,7 @@ export async function openDatabase({ file = ':memory:', mysqlOptions } = {}) {
   if (file !== ':memory:') mkdirSync(dirname(resolve(file)), { recursive: true })
   const database = new DatabaseSync(file)
   database.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;')
-  for (const sql of tables({ id: 'INTEGER PRIMARY KEY AUTOINCREMENT', text: 'TEXT' })) database.exec(sql)
+  for (const sql of tables({ id: 'INTEGER PRIMARY KEY AUTOINCREMENT', text: 'TEXT', blob: 'BLOB' })) database.exec(sql)
   database.exec(`CREATE INDEX IF NOT EXISTS team_parent ON users(parent_id);
     CREATE INDEX IF NOT EXISTS orders_buyer ON orders(user_id);
     CREATE INDEX IF NOT EXISTS ledger_account ON ledger(user_id, account);
@@ -110,6 +126,7 @@ export async function openDatabase({ file = ':memory:', mysqlOptions } = {}) {
     const result = statement.run(...args)
     return { insertId: Number(result.lastInsertRowid), affectedRows: Number(result.changes) }
   })
+  await seedRetail(connection, 'INSERT OR IGNORE')
   let tail = Promise.resolve()
   function queue(operation) {
     const pending = tail.then(operation)

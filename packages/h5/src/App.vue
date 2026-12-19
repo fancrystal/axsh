@@ -5,14 +5,8 @@ import { api, accountText, date, number, requestId, roleText, withdrawalText } f
 
 const navigation = [{ id: 'home', label: '首页', icon: '⌂' }, { id: 'team', label: '团队', icon: '♧' },
   { id: 'orders', label: '订单', icon: '▤' }, { id: 'me', label: '我的', icon: '◉' }]
-const descriptions = { retail: '清洁、纸品与居家日用', flagship: '社区服务 · 门店经营', community: '首次配货 · 门店经营' }
-const retailGallery = [
-  { src: '/retail/01-bundle.jpg', alt: '钰诗蔻洗护护肤清洁组合套装' },
-  { src: '/retail/02-hand-cream.jpg', alt: '山羊奶护手霜' },
-  { src: '/retail/03-body-lotion.jpg', alt: '钰诗蔻烟酰胺身体乳' },
-  { src: '/retail/04-shampoo-set.jpg', alt: '钰诗蔻洗护沐套装' },
-  { src: '/retail/05-oil-cleaner.jpg', alt: '油污净清洁喷雾' }
-]
+const descriptions = { flagship: '社区服务 · 门店经营', community: '首次配货 · 门店经营' }
+const thumbnail = item => item.kind === 'retail' && (item.id === 1 ? '/essentials.webp' : item.images?.[0])
 const nativeApp = typeof window.AxshNative?.postMessage === 'function'
 const referrals = new URLSearchParams(window.location.search).getAll('ref')
 const referralPhone = referrals.length === 1 && /^1\d{10}$/.test(referrals[0]) ? referrals[0] : ''
@@ -42,6 +36,7 @@ const displayedProducts = computed(() => {
   return products.value.map(product => product.kind === 'community'
     ? { ...product, title: '社区店升级旗舰店', cost: product.cost - currentStore.cost } : product)
 })
+const productKey = item => item.kind === 'retail' ? 'retail-' + item.id : item.kind
 const canOrder = item => item.kind === 'retail' || (me.value?.role !== 'community' &&
   !(item.kind === 'flagship' && me.value?.role === 'flagship'))
 const send = (path, body) => api(path, token.value, body)
@@ -119,10 +114,10 @@ async function signIn() {
     auth.value.password = ''
     await snapshot()
     if (pendingItem.value) {
-      const item = displayedProducts.value.find(entry => entry.kind === pendingItem.value)
+      const item = displayedProducts.value.find(entry => productKey(entry) === pendingItem.value)
       pendingItem.value = null
       tab.value = 'home'
-      if (canOrder(item)) await checkout(item)
+      if (item && canOrder(item)) await checkout(item)
     } else if (tab.value === 'team') team.value = await send('/team')
     else if (tab.value === 'orders') await loadOrders()
   })
@@ -130,13 +125,16 @@ async function signIn() {
 
 async function checkout(item) {
   if (!token.value) {
-    pendingItem.value = item.kind
+    dialog.value = null
+    pendingItem.value = productKey(item)
     tab.value = 'me'
     return
   }
   const saved = item.kind === 'retail' ? await send('/orders/retail-mail-address') : null
   dialog.value = { type: 'buy', item, savedAddress: Boolean(saved),
-    form: { sku: item.kind, expectedCost: item.cost, method: item.pickup ? 'pickup' : 'mail', recipient: saved?.recipient ?? '',
+    form: { sku: item.kind, expectedCost: item.cost,
+      ...(item.kind === 'retail' ? { productId: item.id, productVersion: item.version } : {}),
+      method: item.pickup ? 'pickup' : 'mail', recipient: saved?.recipient ?? '',
       phone: saved?.phone ?? '', address: saved?.address ?? '', requestId: requestId() } }
 }
 
@@ -149,7 +147,7 @@ async function selectProduct(item) {
   if (!token.value) return checkout(item)
   await run(async () => {
     await snapshot()
-    const current = displayedProducts.value.find(product => product.kind === item.kind)
+    const current = displayedProducts.value.find(product => productKey(product) === productKey(item))
     if (!canOrder(current)) return tell('当前身份已开通该门店', true)
     await checkout(current)
   })
@@ -157,8 +155,20 @@ async function selectProduct(item) {
 
 async function placeOrder() {
   await run(async () => {
-    const { sku, expectedCost, method, requestId } = dialog.value.form
-    await send('/orders', method === 'pickup' ? { sku, expectedCost, method, requestId } : dialog.value.form)
+    const { recipient, phone, address, ...order } = dialog.value.form
+    try {
+      await send('/orders', order.method === 'pickup' ? order : dialog.value.form)
+    } catch (err) {
+      if (order.sku === 'retail' && err.status === 409) {
+        products.value = await api('/products')
+        const latest = products.value.find(item => productKey(item) === productKey(dialog.value.item))
+        if (latest?.version !== order.productVersion) {
+          dialog.value = null
+          return tell('商品已更新，请核对后重新选购', true)
+        }
+      }
+      throw err
+    }
     dialog.value = null
     tab.value = 'orders'
     await tell('订单已提交')
@@ -266,9 +276,9 @@ onUnmounted(() => {
         </section>
         <div class="section-heading"><h2>商城商品</h2><span>{{ displayedProducts.length }} 款</span></div>
         <div class="product-list">
-          <article class="product" :class="{ 'product-clickable': item.kind === 'retail' }" v-for="item in displayedProducts" :key="item.kind" @click="openDetail(item)">
-            <div class="product-picture" :class="item.kind"><img v-if="item.kind === 'retail'" src="/essentials.webp" alt=""><span v-else>{{ roleText[item.kind][0] }}</span></div>
-            <div class="product-info"><h3>{{ item.title }}</h3><p>{{ descriptions[item.kind] }}</p>
+          <article class="product" :class="{ 'product-clickable': item.kind === 'retail' }" v-for="item in displayedProducts" :key="productKey(item)" @click="openDetail(item)">
+            <div class="product-picture" :class="item.kind"><img v-if="thumbnail(item)" :src="thumbnail(item)" alt=""><span v-else>{{ item.kind === 'retail' ? Array.from(item.title)[0] : roleText[item.kind][0] }}</span></div>
+            <div class="product-info"><h3>{{ item.title }}</h3><p v-if="item.description || descriptions[item.kind]">{{ item.description || descriptions[item.kind] }}</p>
               <p class="price"><strong>{{ number(item.cost) }}</strong> 产品券<span v-if="item.kind === 'retail'" class="detail-hint">查看详情 ›</span></p>
             </div>
             <button class="buy" :disabled="busy || !canOrder(item)" @click.stop="selectProduct(item)">{{ canOrder(item) ? '选购' : '已开通' }}</button>
@@ -357,9 +367,10 @@ onUnmounted(() => {
           <button class="close" aria-label="关闭" :disabled="busy" @click="dialog = null">×</button>
         </div>
         <div v-if="dialog.type === 'detail'" class="detail-body">
-          <p class="detail-desc">{{ descriptions[dialog.item.kind] }} · 支持到店自提或邮寄</p>
-          <div class="detail-gallery">
-            <img v-for="(img, idx) in retailGallery" :key="img.src" :src="img.src" :alt="img.alt" :loading="idx === 0 ? 'eager' : 'lazy'">
+          <p v-if="dialog.item.description" class="detail-desc">{{ dialog.item.description }}</p>
+          <p class="detail-desc">支持到店自提或邮寄</p>
+          <div v-if="dialog.item.images?.length" class="detail-gallery">
+            <img v-for="(url, idx) in dialog.item.images" :key="idx" :src="url" :alt="dialog.item.title + ' 详情图 ' + (idx + 1)" :loading="idx === 0 ? 'eager' : 'lazy'">
           </div>
           <div class="row detail-footer">
             <p class="price"><strong>{{ number(dialog.item.cost) }}</strong> 产品券</p>
@@ -373,7 +384,7 @@ onUnmounted(() => {
             <label class="choice"><input type="radio" v-model="dialog.form.method" value="mail">邮寄</label>
           </fieldset>
           <template v-if="dialog.form.method === 'mail'">
-            <p v-if="dialog.savedAddress" class="form-help">已填入上次零售包邮寄信息，可直接修改。</p>
+            <p v-if="dialog.savedAddress" class="form-help">已填入上次零售商品邮寄信息，可直接修改。</p>
             <label>收货人<input v-model.trim="dialog.form.recipient" maxlength="80" required></label>
             <label>联系电话<input v-model.trim="dialog.form.phone" inputmode="tel" maxlength="11" required></label>
             <label>详细地址<textarea v-model.trim="dialog.form.address" maxlength="255" rows="2" required></textarea></label>
