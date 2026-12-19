@@ -234,13 +234,14 @@ async function submitAccount() {
   await run(async () => {
     const view = dialog.value
     if (view.type === 'withdraw' && !window.confirm(`申请提现 ${view.form.amount}，手续费 6%，确认提交吗？`)) return
-    await send(view.type === 'withdraw' ? '/withdrawals' : '/transfer', view.form)
+    if (view.type === 'convert' && Number(view.form.amount) * 100 > me.value.balance) throw new Error('可用余额不足')
+    await send(view.type === 'withdraw' ? '/withdrawals' : view.type === 'convert' ? '/balance-to-product' : '/transfer', view.form)
     if (view.type === 'withdraw') {
       withdrawals.value = await send('/withdrawals')
       dialog.value.form = { amount: '', requestId: requestId() }
     } else dialog.value = null
     await snapshot()
-    await tell(view.type === 'withdraw' ? '提现申请已提交' : '转赠成功')
+    await tell(view.type === 'withdraw' ? '提现申请已提交' : view.type === 'convert' ? '余额已转为产品券' : '转赠成功')
   })
 }
 
@@ -332,6 +333,7 @@ onUnmounted(() => {
           <button class="primary withdraw-button" @click="openWithdrawals">提现</button>
         </section>
         <section class="panel links">
+          <button @click="dialog = { type: 'convert', form: { amount: '', requestId: requestId() } }">余额转产品券 <span aria-hidden="true">›</span></button>
           <button @click="dialog = { type: 'transfer', form: { amount: '', phone: '', password: '', requestId: requestId() } }">产品券转赠 <span aria-hidden="true">›</span></button>
           <button @click="run(readRedemptions)">提货记录 <span aria-hidden="true">›</span></button>
           <button @click="select('orders')">商城订单 <span aria-hidden="true">›</span></button>
@@ -363,7 +365,7 @@ onUnmounted(() => {
     <div v-if="dialog" class="overlay" @click.self="!busy && (dialog = null)">
       <section class="sheet" :class="{ 'detail-sheet': dialog.type === 'detail' }" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
         <div class="row sheet-header">
-          <h2 id="sheet-title">{{ dialog.type === 'detail' ? dialog.item.title : dialog.type === 'buy' ? '确认订单' : dialog.type === 'ledger' ? accountText[dialog.account] + '明细' : dialog.type === 'redemptions' ? '提货记录' : dialog.type === 'withdraw' ? '提现' : '产品券转赠' }}</h2>
+          <h2 id="sheet-title">{{ dialog.type === 'detail' ? dialog.item.title : dialog.type === 'buy' ? '确认订单' : dialog.type === 'ledger' ? accountText[dialog.account] + '明细' : dialog.type === 'redemptions' ? '提货记录' : dialog.type === 'withdraw' ? '提现' : dialog.type === 'convert' ? '余额转产品券' : '产品券转赠' }}</h2>
           <button class="close" aria-label="关闭" :disabled="busy" @click="dialog = null">×</button>
         </div>
         <div v-if="dialog.type === 'detail'" class="detail-body">
@@ -405,9 +407,10 @@ onUnmounted(() => {
               <label>对方手机号<input v-model.trim="dialog.form.phone" inputmode="tel" maxlength="11" required></label>
               <label>登录密码<input v-model="dialog.form.password" type="password" required></label>
             </template>
-            <label>{{ dialog.type === 'withdraw' ? '申请金额' : '转赠产品券' }}<input type="number" inputmode="decimal" :min="dialog.type === 'withdraw' ? 80 : 0.01" step="0.01" v-model="dialog.form.amount" required></label>
+            <label>{{ dialog.type === 'withdraw' ? '申请金额' : dialog.type === 'convert' ? '转换金额' : '转赠产品券' }}<input type="number" inputmode="decimal" :min="dialog.type === 'withdraw' ? 80 : 0.01" step="0.01" v-model="dialog.form.amount" required></label>
             <p v-if="dialog.type === 'withdraw'" class="form-help">可用余额 {{ number(me.balance) }} · 最低 80 · 手续费 6%</p>
-            <button class="primary" :disabled="busy">{{ dialog.type === 'withdraw' ? '提交提现申请' : '确认转赠' }}</button>
+            <p v-if="dialog.type === 'convert'" class="form-help">可用余额 {{ number(me.balance) }} · 按 1∶1 转为产品券，转换后不能转回余额</p>
+            <button class="primary" :disabled="busy">{{ dialog.type === 'withdraw' ? '提交提现申请' : dialog.type === 'convert' ? '确认转换' : '确认转赠' }}</button>
           </form>
           <template v-if="dialog.type === 'withdraw'">
             <h3 class="list-title">提现记录</h3>
